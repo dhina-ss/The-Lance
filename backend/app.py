@@ -225,7 +225,46 @@ def _ensure_app_users_columns(cur):
                 ) THEN
                     ALTER TABLE app_users ADD COLUMN "rules" JSONB DEFAULT '[]'::jsonb;
                 END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'app_users' AND column_name = 'screenshot_interval_minutes'
+                ) THEN
+                    ALTER TABLE app_users ADD COLUMN screenshot_interval_minutes INTEGER DEFAULT NULL;
+                END IF;
             END $$;
+        """)
+    except Exception:
+        pass
+
+
+def _ensure_screenshot_tables(cur):
+    """Create device_screenshots table if it doesn't exist."""
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS device_screenshots (
+                id              BIGSERIAL PRIMARY KEY,
+                device_id       TEXT NOT NULL,
+                captured_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                image_b64       TEXT NOT NULL,
+                file_size       INTEGER,
+                img_width       INTEGER,
+                img_height      INTEGER
+            );
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_screenshots_device_time
+                ON device_screenshots (device_id, captured_at DESC);
+        """)
+    except Exception:
+        pass
+
+
+def _cleanup_old_screenshots(cur):
+    """Delete screenshots older than 7 days."""
+    try:
+        cur.execute("""
+            DELETE FROM device_screenshots
+            WHERE captured_at < NOW() - INTERVAL '7 days';
         """)
     except Exception:
         pass
@@ -1650,6 +1689,9 @@ def device_heartbeat():
         row = cur.fetchone()
         cur.execute('SELECT domain FROM blocked_websites WHERE device_id=%s;', (device_id,))
         blocked = sorted({d for d in (normalize_domain(r[0]) for r in cur.fetchall()) if d})
+        cur.execute('SELECT screenshot_interval_minutes FROM app_users WHERE "DeviceId"=%s LIMIT 1;', (device_id,))
+        ss_row = cur.fetchone()
+        screenshot_interval = ss_row[0] if ss_row else None
         lock_min, alert_min = _tenant_inactivity(cur)
         update_info = get_latest_installer_metadata(cur)
         conn.commit()
@@ -1664,6 +1706,9 @@ def device_heartbeat():
             'requireLoginEachStartup': bool(row[2]) if row else False,
             'inactivityLockSeconds': lock_min * 60,
             'inactivityAlertSeconds': alert_min * 60,
+            'screenshotIntervalMinutes': screenshot_interval,
+            'screenshotQuality': 'medium',
+            'screenshotRetentionDays': 7,
             'blockedWebsites': blocked,
             'latestAgentVersion': update_info.get('version'),
             'updateDownloadUrl': update_info.get('downloadUrl'),
@@ -3122,7 +3167,8 @@ def get_app_users():
                 'role': r.get('role') or 'Super Admin',
                 'rules': rules_val,
                 'managerUserId': r.get('manager_user_id'),
-                'managerName': r.get('ManagerName')
+                'managerName': r.get('ManagerName'),
+                'screenshotIntervalMinutes': r.get('screenshot_interval_minutes'),
             })
         return jsonify(users), 200
     except Exception as e:
@@ -3706,6 +3752,168 @@ def download_product_file():
         import traceback
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
+
+# ── SCREENSHOT API ENDPOINTS ──────────────────────────────────────────────────
+
+@app.route('/api/devices/screenshot', methods=['POST'])
+def upload_screenshot():
+    """Agent uploads a periodic screenshot (medium quality JPEG, base64-encoded).
+    Auth: X-Device-Token (device auth passthrough) + X-Device-Id header.
+    Body JSON: { imageB64: str, width: int, height: int, fileSize: int }
+    """
+    import datetime
+    device_id = (request.headers.get('X-Device-Id') or '').strip()
+    if not device_id:
+        return jsonify({'error': 'Missing X-Device-Id header'}), 400
+    data = request.get_json() or {}
+    image_b64 = data.get('imageB64', '')
+    if not image_b64:
+        return jsonify({'error': 'Missing imageB64'}), 400
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        _ensure_screenshot_tables(cur)
+        _cleanup_old_screenshots(cur)
+        cur.execute("""
+            INSERT INTO device_screenshots (device_id, image_b64, file_size, img_width, img_height)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, captured_at;
+        """, (device_id, image_b64,
+              data.get('fileSize'), data.get('width'), data.get('height')))
+        row = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({'success': True, 'id': str(row[0]),
+                        'capturedAt': row[1].isoformat()}), 200
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/devices/screenshot-config', methods=['GET'])
+def get_screenshot_config():
+    """Agent polls its screenshot interval.
+    Auth: X-Device-Token + X-Device-Id.
+    Returns: { intervalMinutes: int|null }  (null = disabled)
+    """
+    device_id = (request.headers.get('X-Device-Id') or '').strip()
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        # Get the interval from the user linked to this device
+        cur.execute("""
+            SELECT u.screenshot_interval_minutes
+            FROM app_users u
+            WHERE u."DeviceId" = %s
+            LIMIT 1;
+        """, (device_id,))
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+        interval = row[0] if row else None
+        return jsonify({'intervalMinutes': interval}), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/devices/<device_id>/screenshots', methods=['GET'])
+def get_device_screenshots(device_id):
+    """Admin: list screenshots for a device (paginated, metadata only — no image data)."""
+    import psycopg2.extras
+    try:
+        page  = max(1, int(request.args.get('page', 1)))
+        limit = min(50, max(1, int(request.args.get('limit', 20))))
+        offset = (page - 1) * limit
+        conn = get_db_connection()
+        cur  = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        _ensure_screenshot_tables(cur)
+        cur.execute("""
+            SELECT id, device_id, captured_at, file_size, img_width, img_height
+            FROM device_screenshots
+            WHERE device_id = %s
+            ORDER BY captured_at DESC
+            LIMIT %s OFFSET %s;
+        """, (device_id, limit, offset))
+        rows = cur.fetchall()
+        cur.execute("SELECT COUNT(*) FROM device_screenshots WHERE device_id = %s;", (device_id,))
+        total = cur.fetchone()['count']
+        cur.close()
+        conn.close()
+        return jsonify({
+            'total': total,
+            'page': page,
+            'limit': limit,
+            'screenshots': [{
+                'id': str(r['id']),
+                'deviceId': r['device_id'],
+                'capturedAt': r['captured_at'].isoformat(),
+                'fileSize': r['file_size'],
+                'width': r['img_width'],
+                'height': r['img_height'],
+            } for r in rows]
+        }), 200
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/devices/screenshots/<int:screenshot_id>/image', methods=['GET'])
+def get_screenshot_image(screenshot_id):
+    """Admin: fetch a single screenshot's base64 image data."""
+    try:
+        conn = get_db_connection()
+        cur  = conn.cursor()
+        cur.execute("SELECT image_b64, img_width, img_height, captured_at FROM device_screenshots WHERE id = %s;",
+                    (screenshot_id,))
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+        if not row:
+            return jsonify({'error': 'Not found'}), 404
+        return jsonify({
+            'id': screenshot_id,
+            'imageB64': row[0],
+            'width': row[1],
+            'height': row[2],
+            'capturedAt': row[3].isoformat()
+        }), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/users/<int:user_id>/screenshot-interval', methods=['PUT'])
+def set_screenshot_interval(user_id):
+    """Admin: set or disable the screenshot interval (minutes) for a user.
+    Body JSON: { intervalMinutes: int|null }  (null disables screenshots)
+    """
+    data = request.get_json() or {}
+    interval = data.get('intervalMinutes')
+    if interval is not None:
+        try:
+            interval = int(interval)
+            if interval < 1 or interval > 1440:
+                return jsonify({'error': 'intervalMinutes must be 1–1440'}), 400
+        except (ValueError, TypeError):
+            return jsonify({'error': 'intervalMinutes must be an integer'}), 400
+    try:
+        conn = get_db_connection()
+        cur  = conn.cursor()
+        _ensure_app_users_columns(cur)
+        cur.execute("""
+            UPDATE app_users
+            SET screenshot_interval_minutes = %s
+            WHERE "Id" = %s;
+        """, (interval, user_id))
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({'success': True, 'userId': user_id,
+                        'intervalMinutes': interval}), 200
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
 
 # Serve React Frontend SPA / Fallback Route
 @app.route('/', defaults={'path': ''})

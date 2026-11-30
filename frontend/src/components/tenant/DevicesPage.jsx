@@ -23,6 +23,8 @@ import {
 	queueInstall,
 	cancelDeviceCommand,
 	deleteDevice,
+	fetchScreenshots,
+	fetchScreenshotImage,
 	formatBytes,
 	formatHoursMinutes,
 	formatDuration,
@@ -66,6 +68,8 @@ import {
 	ArrowUpRight,
 	ShieldAlert,
 	CheckCircle2,
+	Camera,
+	Eye,
 } from 'lucide-react';
 
 // USB-block durations offered when enabling. minutes 0 = permanent.
@@ -367,6 +371,42 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 	const [cancellingCommandId, setCancellingCommandId] = useState(null);
 	const [refreshingLocation, setRefreshingLocation] = useState(false);
 
+	// Screenshots state (last 7 days)
+	const [screenshots, setScreenshots] = useState([]);
+	const [screenshotsTotal, setScreenshotsTotal] = useState(0);
+	const [screenshotsPage, setScreenshotsPage] = useState(1);
+	const [screenshotsLoading, setScreenshotsLoading] = useState(false);
+	const [previewScreenshot, setPreviewScreenshot] = useState(null);
+	const [loadingPreviewId, setLoadingPreviewId] = useState(null);
+
+	const loadScreenshots = async (deviceId, page = 1) => {
+		setScreenshotsLoading(true);
+		try {
+			const res = await fetchScreenshots(deviceId, page, 12);
+			setScreenshots(res?.screenshots || []);
+			setScreenshotsTotal(res?.total || 0);
+			setScreenshotsPage(res?.page || page);
+		} catch {
+			setScreenshots([]);
+			setScreenshotsTotal(0);
+		} finally {
+			setScreenshotsLoading(false);
+		}
+	};
+
+	const handlePreviewScreenshot = async (shot) => {
+		if (!shot || loadingPreviewId) return;
+		setLoadingPreviewId(shot.id);
+		try {
+			const full = await fetchScreenshotImage(shot.id);
+			setPreviewScreenshot(full);
+		} catch (err) {
+			notify(err instanceof Error ? err.message : 'Failed to load screenshot image.');
+		} finally {
+			setLoadingPreviewId(null);
+		}
+	};
+
 	const handleRefreshLocation = async () => {
 		if (!inspectDevice || refreshingLocation) return;
 		setRefreshingLocation(true);
@@ -526,6 +566,11 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 		setLoginEachStartup(!!dev.requireLoginEachStartup);
 		setBlockedDomains([]);
 		setNewDomainInput('');
+		setScreenshots([]);
+		setScreenshotsTotal(0);
+		setScreenshotsPage(1);
+		setPreviewScreenshot(null);
+		loadScreenshots(dev.id, 1);
 
 		try {
 			const [metrics, apps, appUsage, network, workTime, threats, commands, blocked, sessionEvents] = await Promise.all([
@@ -1340,6 +1385,89 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 											})()}
 										</div>
 									</div>
+
+									{/* Screenshots (Last 7 Days) */}
+									<div className="bg-surface-container-high/40 p-5 rounded-2xl border border-outline-variant/40 space-y-4">
+										<div className="flex items-center justify-between flex-wrap gap-2">
+											<SectionTitle icon="photo_camera" text={`Screenshots — Last 7 Days (${screenshotsTotal})`} />
+											<button
+												type="button"
+												onClick={() => loadScreenshots(inspectDevice.id, screenshotsPage)}
+												disabled={screenshotsLoading}
+												className="px-3 py-1.5 rounded-xl bg-white border border-outline-variant/40 text-[12px] font-semibold text-on-surface hover:bg-surface-container-high transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+											>
+												<RefreshCw size={13} className={screenshotsLoading ? 'animate-spin' : ''} />
+												<span>Refresh</span>
+											</button>
+										</div>
+
+										{screenshotsLoading && screenshots.length === 0 ? (
+											<div className="flex items-center gap-2 text-[12px] text-on-surface-variant py-4">
+												<Loader2 size={14} className="animate-spin" />
+												<span>Loading screenshots…</span>
+											</div>
+										) : screenshots.length === 0 ? (
+											<p className="text-[12px] text-on-surface-variant">
+												No screenshots captured in the last 7 days. Configure the screenshot interval per user in Settings.
+											</p>
+										) : (
+											<>
+												<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+													{screenshots.map((shot) => (
+														<button
+															key={shot.id}
+															type="button"
+															onClick={() => handlePreviewScreenshot(shot)}
+															disabled={loadingPreviewId === shot.id}
+															className="flex items-center justify-between p-3 bg-white rounded-xl border border-outline-variant/40 hover:border-primary/50 hover:shadow-xs transition-all text-left cursor-pointer disabled:opacity-60"
+														>
+															<div className="flex items-center gap-2.5 min-w-0">
+																<div className="w-8 h-8 rounded-lg bg-violet-500/10 text-violet-600 flex items-center justify-center shrink-0">
+																	{loadingPreviewId === shot.id ? <Loader2 size={15} className="animate-spin" /> : <Camera size={15} />}
+																</div>
+																<div className="min-w-0">
+																	<span className="text-[12px] font-semibold text-on-surface block truncate">
+																		{formatDate(shot.capturedAt)}
+																	</span>
+																	<span className="text-[11px] text-on-surface-variant block">
+																		{shot.width && shot.height ? `${shot.width}×${shot.height}` : 'Medium JPEG'}
+																		{shot.fileSize ? ` · ${formatBytes(shot.fileSize)}` : ''}
+																	</span>
+																</div>
+															</div>
+															<Eye size={14} className="text-on-surface-variant shrink-0 ml-2" />
+														</button>
+													))}
+												</div>
+
+												{screenshotsTotal > 12 && (
+													<div className="flex items-center justify-between pt-2 border-t border-outline-variant/30 text-[12px]">
+														<span className="text-on-surface-variant">
+															Page {screenshotsPage} of {Math.ceil(screenshotsTotal / 12)}
+														</span>
+														<div className="flex items-center gap-2">
+															<button
+																type="button"
+																disabled={screenshotsPage <= 1 || screenshotsLoading}
+																onClick={() => loadScreenshots(inspectDevice.id, screenshotsPage - 1)}
+																className="px-2.5 py-1 rounded-lg bg-white border border-outline-variant/40 hover:bg-surface-container-high disabled:opacity-40 cursor-pointer"
+															>
+																<ChevronLeft size={14} />
+															</button>
+															<button
+																type="button"
+																disabled={screenshotsPage >= Math.ceil(screenshotsTotal / 12) || screenshotsLoading}
+																onClick={() => loadScreenshots(inspectDevice.id, screenshotsPage + 1)}
+																className="px-2.5 py-1 rounded-lg bg-white border border-outline-variant/40 hover:bg-surface-container-high disabled:opacity-40 cursor-pointer"
+															>
+																<ChevronRight size={14} />
+															</button>
+														</div>
+													</div>
+												)}
+											</>
+										)}
+									</div>
 								</>
 							) : (
 								<>
@@ -1778,6 +1906,70 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 									</>
 								)}
 							</button>
+						</div>
+					</div>
+				</div>,
+				document.body
+			)}
+
+			{/* Screenshot Image Preview Modal */}
+			{previewScreenshot && ReactDOM.createPortal(
+				<div
+					className="fixed inset-0 z-[100002] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150"
+					onClick={() => setPreviewScreenshot(null)}
+				>
+					<div
+						className="relative max-w-5xl w-full bg-white rounded-3xl shadow-2xl overflow-hidden border border-outline-variant/50 flex flex-col max-h-[92vh]"
+						onClick={(e) => e.stopPropagation()}
+					>
+						<div className="px-6 py-4 border-b border-outline-variant/40 flex items-center justify-between bg-white">
+							<div className="flex items-center gap-3">
+								<div className="w-9 h-9 rounded-xl bg-violet-500/10 text-violet-600 flex items-center justify-center">
+									<Camera size={18} />
+								</div>
+								<div>
+									<h4 className="text-[15px] font-bold text-on-surface">
+										Screenshot — {formatDate(previewScreenshot.capturedAt)}
+									</h4>
+									<p className="text-[11px] text-on-surface-variant">
+										{previewScreenshot.width && previewScreenshot.height
+											? `${previewScreenshot.width} × ${previewScreenshot.height} px`
+											: 'Medium Quality JPEG'}
+									</p>
+								</div>
+							</div>
+							<div className="flex items-center gap-2">
+								<a
+									href={
+										previewScreenshot.imageB64?.startsWith('data:')
+											? previewScreenshot.imageB64
+											: `data:image/jpeg;base64,${previewScreenshot.imageB64}`
+									}
+									download={`screenshot-${previewScreenshot.id}.jpg`}
+									className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-[12px] font-semibold hover:bg-primary/90 flex items-center gap-1.5"
+								>
+									<Download size={14} />
+									<span>Download</span>
+								</a>
+								<button
+									type="button"
+									onClick={() => setPreviewScreenshot(null)}
+									className="w-8 h-8 rounded-full hover:bg-surface-container-high text-on-surface-variant flex items-center justify-center cursor-pointer"
+								>
+									<X size={18} />
+								</button>
+							</div>
+						</div>
+						<div className="flex-1 overflow-auto p-4 bg-slate-900 flex items-center justify-center">
+							<img
+								src={
+									previewScreenshot.imageB64?.startsWith('data:')
+										? previewScreenshot.imageB64
+										: `data:image/jpeg;base64,${previewScreenshot.imageB64}`
+								}
+								alt={`Screenshot ${previewScreenshot.id}`}
+								className="max-w-full max-h-[76vh] object-contain rounded-lg shadow-lg"
+							/>
 						</div>
 					</div>
 				</div>,

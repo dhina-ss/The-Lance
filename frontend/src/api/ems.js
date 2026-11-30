@@ -488,6 +488,29 @@ export async function fetchLocationHistory(startDate = null, endDate = null) {
 
 // ---------- license verification & product download ----------
 
+// ---------- screenshots ----------
+
+/** List screenshot metadata for a device (no image data). */
+export function fetchScreenshots(deviceId, page = 1, limit = 20) {
+  return getJson(`/api/devices/${encodeURIComponent(deviceId)}/screenshots?page=${page}&limit=${limit}`);
+}
+
+/** Fetch a single screenshot's full base64 image. */
+export function fetchScreenshotImage(screenshotId) {
+  return getJson(`/api/devices/screenshots/${encodeURIComponent(screenshotId)}/image`);
+}
+
+/** Admin: set (or clear) screenshot interval in minutes for a user. Pass null to disable. */
+export async function setScreenshotInterval(userId, intervalMinutes) {
+  const res = await fetch(`${API_BASE}/api/users/${userId}/screenshot-interval`, {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ intervalMinutes }),
+  });
+  if (!res.ok) throwForStatus(res.status);
+  return res.json();
+}
+
 export async function verifyLicenseKey(licenseKey) {
   const res = await fetch(`${API_BASE}/api/verify-license-download`, {
     method: 'POST',

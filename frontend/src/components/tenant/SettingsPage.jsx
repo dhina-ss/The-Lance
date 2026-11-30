@@ -22,6 +22,7 @@ import {
 	User as UserIcon,
 	BadgeCheck,
 	AlertCircle,
+	Camera,
 } from 'lucide-react';
 import {
 	fetchTenantSettings,
@@ -32,6 +33,7 @@ import {
 	deleteUser,
 	fetchUserLimit,
 	formatDateOnly,
+	setScreenshotInterval,
 } from '../../api/ems';
 import {
 	DEFAULT_TENANT_ROLES,
@@ -96,6 +98,12 @@ export default function SettingsPage() {
 
 	// Delete State
 	const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+
+	// Screenshot Interval Modal state
+	const [isScreenshotModalOpen, setIsScreenshotModalOpen] = useState(false);
+	const [screenshotTargetUser, setScreenshotTargetUser] = useState(null);
+	const [screenshotInterval, setScreenshotIntervalVal] = useState('');
+	const [screenshotSubmitting, setScreenshotSubmitting] = useState(false);
 
 	const loadSettings = async () => {
 		try {
@@ -322,6 +330,38 @@ export default function SettingsPage() {
 		}
 	};
 
+	const handleOpenScreenshotModal = (user) => {
+		setScreenshotTargetUser(user);
+		setScreenshotIntervalVal(user.screenshotIntervalMinutes != null ? String(user.screenshotIntervalMinutes) : '');
+		setIsScreenshotModalOpen(true);
+	};
+
+	const handleSaveScreenshotInterval = async () => {
+		if (!screenshotTargetUser) return;
+		setScreenshotSubmitting(true);
+		try {
+			const val = screenshotInterval === '' ? null : parseInt(screenshotInterval, 10);
+			await setScreenshotInterval(screenshotTargetUser.id, val);
+			// Update local user list
+			setUsers((prev) =>
+				prev.map((u) =>
+					u.id === screenshotTargetUser.id ? { ...u, screenshotIntervalMinutes: val } : u
+				)
+			);
+			setIsScreenshotModalOpen(false);
+			setToast({
+				kind: 'ok',
+				text: val
+					? `Screenshot every ${val} min set for ${screenshotTargetUser.username || screenshotTargetUser.name}.`
+					: `Screenshots disabled for ${screenshotTargetUser.username || screenshotTargetUser.name}.`,
+			});
+		} catch (err) {
+			setToast({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to save screenshot interval.' });
+		} finally {
+			setScreenshotSubmitting(false);
+		}
+	};
+
 	const activeRole = tenantRoles.find((r) => r.id === activeRoleId) || tenantRoles[0];
 
 	if (loading) {
@@ -501,6 +541,7 @@ export default function SettingsPage() {
 										<th className="px-5 py-3">Username</th>
 										<th className="px-5 py-3">Email Address</th>
 										<th className="px-5 py-3">Role</th>
+										<th className="px-5 py-3">Screenshot Interval</th>
 										<th className="px-5 py-3">Registered on</th>
 										<th className="px-5 py-3 text-right">Actions</th>
 									</tr>
@@ -558,11 +599,29 @@ export default function SettingsPage() {
 															<span>{u.role || 'Super Admin'}</span>
 														</span>
 													</td>
+													<td className="px-5 py-3.5">
+														{u.screenshotIntervalMinutes != null ? (
+															<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[11px] font-bold border border-violet-200">
+																<Camera size={10} />
+																{u.screenshotIntervalMinutes}m
+															</span>
+														) : (
+															<span className="text-muted-foreground text-[11px]">—</span>
+														)}
+													</td>
 													<td className="px-5 py-3.5 text-muted-foreground text-[11px]">
 														{formatDateOnly(u.createdDate || u.registered)}
 													</td>
 													<td className="px-5 py-3.5 text-right">
 														<div className="flex items-center justify-end gap-1.5">
+															<button
+																type="button"
+																onClick={() => handleOpenScreenshotModal(u)}
+																className="p-1.5 rounded-lg border border-border/80 hover:border-violet-500/40 hover:bg-violet-50 text-muted-foreground hover:text-violet-600 transition-all cursor-pointer shadow-2xs"
+																title="Set screenshot interval"
+															>
+																<Camera size={13} />
+															</button>
 															<button
 																type="button"
 																onClick={() => handleOpenEditUser(u)}
@@ -1161,6 +1220,89 @@ export default function SettingsPage() {
 										<div className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
 									)}
 									<span>Delete User</span>
+								</button>
+							</div>
+						</div>
+					</div>,
+					document.body
+				)}
+
+			{/* ========================================================= */}
+			{/* MODAL 4: SCREENSHOT INTERVAL SETTING                       */}
+			{/* ========================================================= */}
+			{isScreenshotModalOpen &&
+				screenshotTargetUser &&
+				ReactDOM.createPortal(
+					<div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+						<div className="bg-background border border-border/80 rounded-2xl p-6 max-w-sm w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95">
+							<div className="flex items-center gap-3">
+								<div className="w-11 h-11 rounded-2xl bg-violet-500/15 text-violet-600 flex items-center justify-center shrink-0">
+									<Camera size={22} />
+								</div>
+								<div>
+									<h3 className="text-base font-bold text-primary">Screenshot Interval</h3>
+									<p className="text-xs text-muted-foreground">
+										{screenshotTargetUser.username || screenshotTargetUser.name}
+									</p>
+								</div>
+							</div>
+
+							<div className="p-3.5 bg-slate-50/80 rounded-xl border border-border/60 text-xs text-slate-700 leading-relaxed space-y-1">
+								<p>Set how often the agent captures a screenshot on this user's device.</p>
+								<p className="text-muted-foreground text-[11px]">Screenshots are stored in medium quality and kept for <strong>7 days</strong>.</p>
+							</div>
+
+							<div className="space-y-2">
+								<label className="block text-xs font-bold text-primary">
+									Interval (minutes) — leave blank to disable
+								</label>
+								<input
+									type="number"
+									min="1"
+									max="1440"
+									placeholder="e.g. 10 (every 10 min), blank = disabled"
+									value={screenshotInterval}
+									onChange={(e) => setScreenshotIntervalVal(e.target.value)}
+									className="w-full bg-background border border-input rounded-xl px-3.5 py-2 text-xs font-medium text-primary placeholder:text-muted-foreground focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-400 transition-all"
+								/>
+								{screenshotInterval && (
+									<p className="text-[11px] text-violet-600 font-semibold">
+										Screenshot every {screenshotInterval} minute{Number(screenshotInterval) !== 1 ? 's' : ''}
+									</p>
+								)}
+							</div>
+
+							<div className="flex items-center justify-end gap-2.5 pt-1">
+								<button
+									type="button"
+									onClick={() => {
+										setIsScreenshotModalOpen(false);
+										setScreenshotTargetUser(null);
+									}}
+									className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-muted-foreground font-bold rounded-xl cursor-pointer text-xs"
+								>
+									Cancel
+								</button>
+								{screenshotTargetUser.screenshotIntervalMinutes != null && (
+									<button
+										type="button"
+										onClick={() => { setScreenshotIntervalVal(''); setTimeout(handleSaveScreenshotInterval, 0); }}
+										disabled={screenshotSubmitting}
+										className="px-4 py-2 bg-rose-100 hover:bg-rose-200 text-rose-600 font-bold rounded-xl cursor-pointer text-xs disabled:opacity-60"
+									>
+										Disable
+									</button>
+								)}
+								<button
+									type="button"
+									onClick={handleSaveScreenshotInterval}
+									disabled={screenshotSubmitting}
+									className="px-5 py-2 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl shadow-xs cursor-pointer disabled:opacity-60 flex items-center gap-2 text-xs"
+								>
+									{screenshotSubmitting && (
+										<div className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
+									)}
+									<span>Save</span>
 								</button>
 							</div>
 						</div>
