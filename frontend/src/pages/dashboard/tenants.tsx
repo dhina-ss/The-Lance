@@ -417,7 +417,7 @@ export default function TenantListPage() {
             mobileNumber: formMobile.trim(),
             maxUsers: Number(formMaxUsers) || 100,
             licenseKey: formLicenseKey,
-            featureModules: ['USB Blocking', 'Installed Applications', 'Used Applications', 'Website Blocking', 'Install / Uninstall Apps', 'Location Tracking', 'Login When Device Turn On'],
+            featureModules: ['USB Blocking', 'Installed Applications', 'Used Applications', 'Website Blocking', 'Install / Uninstall Apps', 'Location Tracking', 'Login When Device Turn On', 'Screenshots'],
         };
 
         fetch('/api/tenants', {

@@ -207,6 +207,13 @@ const initialModules: ModuleConfig[] = [
         category: 'Access Control',
         enabled: true,
     },
+    {
+        id: 'screenshots',
+        name: 'Screenshots',
+        description: 'Capture periodic medium-quality screenshots per user at configurable intervals with 7-day retention.',
+        category: 'Activity Monitoring',
+        enabled: true,
+    },
 ];
 
 /* ── Custom Select Option Interface & Dropdown Component ── */

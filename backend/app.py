@@ -674,7 +674,8 @@ DEFAULT_EMS_MODULES = {
     'Website Blocking': True,
     'Install / Uninstall Apps': True,
     'Location Tracking': True,
-    'Login When Device Turn On': True
+    'Login When Device Turn On': True,
+    'Screenshots': True
 }
 
 @app.route('/api/tenants', methods=['GET'])
@@ -1227,6 +1228,24 @@ def _tenant_inactivity(cur, tenant_id=None):
     return 5, 10
 
 
+def _is_tenant_module_enabled(cur, module_name, default=True):
+    """Check whether a feature module is enabled on the deployment's tenant."""
+    try:
+        cur.execute('SELECT feature_modules FROM tenants ORDER BY updated_at DESC NULLS LAST, id LIMIT 1;')
+        row = cur.fetchone()
+        if not row or row[0] is None:
+            return default
+        raw = row[0]
+        modules = raw if isinstance(raw, (list, dict)) else json.loads(raw)
+        if isinstance(modules, dict):
+            return bool(modules.get(module_name, default))
+        if isinstance(modules, list):
+            return module_name in modules
+    except Exception:
+        pass
+    return default
+
+
 def client_public_ip():
     """The caller's public IP: CF-Connecting-IP / True-Client-IP / first public IP
     in X-Forwarded-For, else remote_addr. Returns None for private/loopback addresses."""
@@ -1692,6 +1711,8 @@ def device_heartbeat():
         cur.execute('SELECT screenshot_interval_minutes FROM app_users WHERE "DeviceId"=%s LIMIT 1;', (device_id,))
         ss_row = cur.fetchone()
         screenshot_interval = ss_row[0] if ss_row else None
+        if not _is_tenant_module_enabled(cur, 'Screenshots', default=True):
+            screenshot_interval = None
         lock_min, alert_min = _tenant_inactivity(cur)
         update_info = get_latest_installer_metadata(cur)
         conn.commit()
@@ -3802,6 +3823,10 @@ def get_screenshot_config():
         conn = get_db_connection()
         cur = conn.cursor()
         # Get the interval from the user linked to this device
+        if not _is_tenant_module_enabled(cur, 'Screenshots', default=True):
+            cur.close()
+            conn.close()
+            return jsonify({'intervalMinutes': None}), 200
         cur.execute("""
             SELECT u.screenshot_interval_minutes
             FROM app_users u
