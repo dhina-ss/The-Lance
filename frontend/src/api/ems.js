@@ -102,6 +102,7 @@ export function mapDevice(d) {
     usbBlocking: d.usbBlockingEnabled,
     usbBlockingUntil: d.usbBlockingUntil,
     storeGating: d.storeGatingEnabled,
+    screenshotIntervalMinutes: d.screenshotIntervalMinutes ?? null,
     publicIp: d.publicIPAddress,
     city: d.locationCity,
     region: d.locationRegion,
@@ -242,6 +243,16 @@ export async function setStoreGating(id, enabled) {
   });
   if (!res.ok) throwForStatus(res.status);
   return mapDevice(await res.json());
+}
+
+export async function setDeviceScreenshotConfig(id, intervalMinutes) {
+  const res = await fetch(`${API_BASE}/api/devices/${encodeURIComponent(id)}/screenshot-config`, {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ intervalMinutes }),
+  });
+  if (!res.ok) throwForStatus(res.status);
+  return res.json();
 }
 
 export async function refreshDeviceLocation(id) {

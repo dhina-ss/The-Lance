@@ -336,11 +336,12 @@ export default function SettingsPage() {
 		setIsScreenshotModalOpen(true);
 	};
 
-	const handleSaveScreenshotInterval = async () => {
+	const handleSaveScreenshotInterval = async (overrideVal) => {
 		if (!screenshotTargetUser) return;
 		setScreenshotSubmitting(true);
 		try {
-			const val = screenshotInterval === '' ? null : parseInt(screenshotInterval, 10);
+			const rawVal = overrideVal !== undefined ? overrideVal : screenshotInterval;
+			const val = rawVal === '' || rawVal == null ? null : parseInt(rawVal, 10);
 			await setScreenshotInterval(screenshotTargetUser.id, val);
 			// Update local user list
 			setUsers((prev) =>
@@ -1254,13 +1255,36 @@ export default function SettingsPage() {
 
 							<div className="space-y-2">
 								<label className="block text-xs font-bold text-primary">
-									Interval (minutes) — leave blank to disable
+									Select Interval (or enter custom minutes)
 								</label>
+								<div className="grid grid-cols-3 gap-1.5">
+									{[
+										{ label: '15m', minutes: 15 },
+										{ label: '30m', minutes: 30 },
+										{ label: '45m', minutes: 45 },
+										{ label: '1hr', minutes: 60 },
+										{ label: '1hr 30m', minutes: 90 },
+										{ label: '2hr', minutes: 120 },
+									].map((opt) => (
+										<button
+											key={opt.minutes}
+											type="button"
+											onClick={() => setScreenshotIntervalVal(String(opt.minutes))}
+											className={`py-1.5 px-2.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+												String(screenshotInterval) === String(opt.minutes)
+													? 'bg-violet-600 text-white border-violet-600'
+													: 'bg-slate-50 text-primary border-border/80 hover:bg-violet-50 hover:border-violet-300'
+											}`}
+										>
+											{opt.label}
+										</button>
+									))}
+								</div>
 								<input
 									type="number"
 									min="1"
 									max="1440"
-									placeholder="e.g. 10 (every 10 min), blank = disabled"
+									placeholder="Custom minutes (blank = disabled)"
 									value={screenshotInterval}
 									onChange={(e) => setScreenshotIntervalVal(e.target.value)}
 									className="w-full bg-background border border-input rounded-xl px-3.5 py-2 text-xs font-medium text-primary placeholder:text-muted-foreground focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-400 transition-all"
@@ -1286,7 +1310,7 @@ export default function SettingsPage() {
 								{screenshotTargetUser.screenshotIntervalMinutes != null && (
 									<button
 										type="button"
-										onClick={() => { setScreenshotIntervalVal(''); setTimeout(handleSaveScreenshotInterval, 0); }}
+										onClick={() => handleSaveScreenshotInterval(null)}
 										disabled={screenshotSubmitting}
 										className="px-4 py-2 bg-rose-100 hover:bg-rose-200 text-rose-600 font-bold rounded-xl cursor-pointer text-xs disabled:opacity-60"
 									>
@@ -1295,7 +1319,7 @@ export default function SettingsPage() {
 								)}
 								<button
 									type="button"
-									onClick={handleSaveScreenshotInterval}
+									onClick={() => handleSaveScreenshotInterval()}
 									disabled={screenshotSubmitting}
 									className="px-5 py-2 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl shadow-xs cursor-pointer disabled:opacity-60 flex items-center gap-2 text-xs"
 								>

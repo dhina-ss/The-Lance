@@ -237,8 +237,14 @@ def _ensure_app_users_columns(cur):
         pass
 
 
+_SCREENSHOT_SCHEMA_READY = False
+
+
 def _ensure_screenshot_tables(cur):
-    """Create device_screenshots table if it doesn't exist."""
+    """Create device_screenshots table and devices.screenshot_interval_minutes column if missing."""
+    global _SCREENSHOT_SCHEMA_READY
+    if _SCREENSHOT_SCHEMA_READY:
+        return
     try:
         cur.execute("""
             CREATE TABLE IF NOT EXISTS device_screenshots (
@@ -255,6 +261,18 @@ def _ensure_screenshot_tables(cur):
             CREATE INDEX IF NOT EXISTS idx_screenshots_device_time
                 ON device_screenshots (device_id, captured_at DESC);
         """)
+        cur.execute("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'devices' AND column_name = 'screenshot_interval_minutes'
+                ) THEN
+                    ALTER TABLE devices ADD COLUMN screenshot_interval_minutes INTEGER DEFAULT NULL;
+                END IF;
+            END $$;
+        """)
+        _SCREENSHOT_SCHEMA_READY = True
     except Exception:
         pass
 
@@ -1704,13 +1722,20 @@ def device_heartbeat():
                         last_updated = CURRENT_TIMESTAMP;
                 """, (device_id, sent, recv))
 
-        cur.execute('SELECT "UsbBlockingEnabled","StoreGatingEnabled","RequireLoginEachStartup" FROM devices WHERE "DeviceId"=%s;', (device_id,))
+        _ensure_screenshot_tables(cur)
+        _ensure_app_users_columns(cur)
+        cur.execute('SELECT "UsbBlockingEnabled","StoreGatingEnabled","RequireLoginEachStartup",screenshot_interval_minutes,"ActivatedByUserId" FROM devices WHERE "DeviceId"=%s;', (device_id,))
         row = cur.fetchone()
         cur.execute('SELECT domain FROM blocked_websites WHERE device_id=%s;', (device_id,))
         blocked = sorted({d for d in (normalize_domain(r[0]) for r in cur.fetchall()) if d})
-        cur.execute('SELECT screenshot_interval_minutes FROM app_users WHERE "DeviceId"=%s LIMIT 1;', (device_id,))
+        dev_ss_interval = row[3] if row else None
+        activated_uid = row[4] if row else None
+        cur.execute(
+            'SELECT screenshot_interval_minutes FROM app_users WHERE "DeviceId"=%s OR "Id"::text=%s LIMIT 1;',
+            (device_id, str(activated_uid or ''))
+        )
         ss_row = cur.fetchone()
-        screenshot_interval = ss_row[0] if ss_row else None
+        screenshot_interval = dev_ss_interval if dev_ss_interval is not None else (ss_row[0] if ss_row else None)
         if not _is_tenant_module_enabled(cur, 'Screenshots', default=True):
             screenshot_interval = None
         lock_min, alert_min = _tenant_inactivity(cur)
@@ -2349,6 +2374,8 @@ def get_devices():
         import psycopg2.extras
         conn = get_db_connection()
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        _ensure_screenshot_tables(cur)
+        _ensure_app_users_columns(cur)
         sweep_stale_device_statuses(cur)
         conn.commit()
         cur.execute("""
@@ -2356,6 +2383,7 @@ def get_devices():
                    u."Username" AS "ActivatedByName",
                    u."Email" AS "ActivatedByEmail",
                    u."EmployeeCode" AS "ActivatedByEmployeeCode",
+                   COALESCE(d.screenshot_interval_minutes, u.screenshot_interval_minutes) AS "EffectiveScreenshotInterval",
                    m.has_battery AS "HasBattery"
             FROM devices d
             LEFT JOIN app_users u ON u."Id"::text = d."ActivatedByUserId"
@@ -2396,6 +2424,7 @@ def get_devices():
                 'usbBlockingUntil': to_iso(r.get('UsbBlockingUntil')),
                 'storeGatingEnabled': bool(r.get('StoreGatingEnabled')),
                 'requireLoginEachStartup': bool(r.get('RequireLoginEachStartup')),
+                'screenshotIntervalMinutes': r.get('EffectiveScreenshotInterval'),
                 'activatedAt': to_iso(r.get('ActivatedAt')),
                 'activatedByUserId': r.get('ActivatedByUserId'),
                 'suspendedAt': to_iso(r.get('SuspendedAt')),
@@ -3822,23 +3851,76 @@ def get_screenshot_config():
     try:
         conn = get_db_connection()
         cur = conn.cursor()
-        # Get the interval from the user linked to this device
+        _ensure_screenshot_tables(cur)
+        _ensure_app_users_columns(cur)
         if not _is_tenant_module_enabled(cur, 'Screenshots', default=True):
             cur.close()
             conn.close()
             return jsonify({'intervalMinutes': None}), 200
         cur.execute("""
-            SELECT u.screenshot_interval_minutes
-            FROM app_users u
-            WHERE u."DeviceId" = %s
+            SELECT COALESCE(d.screenshot_interval_minutes, u.screenshot_interval_minutes)
+            FROM devices d
+            LEFT JOIN app_users u ON u."DeviceId" = d."DeviceId" OR u."Id"::text = d."ActivatedByUserId"
+            WHERE d."DeviceId" = %s
             LIMIT 1;
         """, (device_id,))
         row = cur.fetchone()
+        if not row:
+            cur.execute("""
+                SELECT screenshot_interval_minutes
+                FROM app_users
+                WHERE "DeviceId" = %s
+                LIMIT 1;
+            """, (device_id,))
+            row = cur.fetchone()
         cur.close()
         conn.close()
         interval = row[0] if row else None
         return jsonify({'intervalMinutes': interval}), 200
     except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/devices/<device_id>/screenshot-config', methods=['PUT'])
+def update_device_screenshot_config(device_id):
+    """Admin: set or disable the screenshot interval (minutes) for a device and sync its linked user."""
+    data = request.get_json() or {}
+    interval = data.get('intervalMinutes')
+    if interval is not None:
+        try:
+            interval = int(interval)
+            if interval < 1 or interval > 1440:
+                return jsonify({'error': 'intervalMinutes must be 1–1440'}), 400
+        except (ValueError, TypeError):
+            return jsonify({'error': 'intervalMinutes must be an integer'}), 400
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        _ensure_screenshot_tables(cur)
+        _ensure_app_users_columns(cur)
+        cur.execute("""
+            UPDATE devices
+            SET screenshot_interval_minutes = %s
+            WHERE "Id"::text = %s OR "DeviceId" = %s
+            RETURNING "DeviceId", "ActivatedByUserId";
+        """, (interval, str(device_id), str(device_id)))
+        updated_devices = cur.fetchall()
+        for dev_key, activated_uid in updated_devices:
+            if dev_key and activated_uid:
+                cur.execute('UPDATE app_users SET screenshot_interval_minutes = %s WHERE "DeviceId" = %s OR "Id"::text = %s;',
+                            (interval, dev_key, str(activated_uid)))
+            elif dev_key:
+                cur.execute('UPDATE app_users SET screenshot_interval_minutes = %s WHERE "DeviceId" = %s;',
+                            (interval, dev_key))
+            elif activated_uid:
+                cur.execute('UPDATE app_users SET screenshot_interval_minutes = %s WHERE "Id"::text = %s;',
+                            (interval, str(activated_uid)))
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({'success': True, 'screenshotIntervalMinutes': interval}), 200
+    except Exception as e:
+        import traceback; traceback.print_exc()
         return jsonify({'error': str(e)}), 500
 
 
@@ -3924,12 +4006,22 @@ def set_screenshot_interval(user_id):
     try:
         conn = get_db_connection()
         cur  = conn.cursor()
+        _ensure_screenshot_tables(cur)
         _ensure_app_users_columns(cur)
         cur.execute("""
             UPDATE app_users
             SET screenshot_interval_minutes = %s
-            WHERE "Id" = %s;
+            WHERE "Id" = %s
+            RETURNING "DeviceId";
         """, (interval, user_id))
+        u_row = cur.fetchone()
+        linked_dev_id = u_row[0] if u_row else None
+        if linked_dev_id:
+            cur.execute('UPDATE devices SET screenshot_interval_minutes = %s WHERE "DeviceId" = %s OR "ActivatedByUserId" = %s;',
+                        (interval, linked_dev_id, str(user_id)))
+        else:
+            cur.execute('UPDATE devices SET screenshot_interval_minutes = %s WHERE "ActivatedByUserId" = %s;',
+                        (interval, str(user_id)))
         conn.commit()
         cur.close()
         conn.close()

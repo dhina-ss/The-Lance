@@ -17,6 +17,7 @@ import {
 	removeBlockedWebsite,
 	setUsbBlocking,
 	setLoginPolicy,
+	setDeviceScreenshotConfig,
 	refreshDeviceLocation,
 	uninstallApp,
 	uploadPackage,
@@ -81,6 +82,26 @@ const USB_DURATIONS = [
 	{ label: '1 month', minutes: 43200 },
 	{ label: 'Permanent', minutes: 0 },
 ];
+
+// Screenshot capture intervals offered on the Device Control page.
+const SCREENSHOT_INTERVALS = [
+	{ label: '15m', minutes: 15 },
+	{ label: '30m', minutes: 30 },
+	{ label: '45m', minutes: 45 },
+	{ label: '1hr', minutes: 60 },
+	{ label: '1hr 30m', minutes: 90 },
+	{ label: '2hr', minutes: 120 },
+];
+
+function formatScreenshotInterval(minutes) {
+	if (minutes == null) return 'Disabled';
+	const match = SCREENSHOT_INTERVALS.find((o) => o.minutes === Number(minutes));
+	if (match) return match.label;
+	const mins = Number(minutes);
+	if (mins >= 60 && mins % 60 === 0) return `${mins / 60}hr`;
+	if (mins > 60) return `${Math.floor(mins / 60)}hr ${mins % 60}m`;
+	return `${mins}m`;
+}
 
 // Status pill colours, three-state (Online / Sleep / Offline).
 function statusClasses(status) {
@@ -354,6 +375,8 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 	const usbDropdownRef = useRef(null);
 
 	const [loginEachStartup, setLoginEachStartup] = useState(false);
+	const [screenshotInterval, setScreenshotInterval] = useState(null);
+	const [savingScreenshotConfig, setSavingScreenshotConfig] = useState(false);
 	const [blockedDomains, setBlockedDomains] = useState([]); // [{id, domain}]
 	const [newDomainInput, setNewDomainInput] = useState('');
 	const pushFileRef = useRef(null);
@@ -564,6 +587,7 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 		setUsbBlockingEnabled(!!dev.usbBlocking);
 		setUsbBlockingUntil(dev.usbBlockingUntil ?? null);
 		setLoginEachStartup(!!dev.requireLoginEachStartup);
+		setScreenshotInterval(dev.screenshotIntervalMinutes ?? null);
 		setBlockedDomains([]);
 		setNewDomainInput('');
 		setScreenshots([]);
@@ -666,6 +690,30 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 		} catch (err) {
 			setLoginEachStartup(!next);
 			notify(err instanceof Error ? err.message : 'Failed to update the login policy.');
+		}
+	};
+
+	const handleSetScreenshotInterval = async (minutes) => {
+		if (!inspectDevice || savingScreenshotConfig) return;
+		const prev = screenshotInterval;
+		setScreenshotInterval(minutes);
+		setSavingScreenshotConfig(true);
+		try {
+			await setDeviceScreenshotConfig(inspectDevice.id, minutes);
+			setDevices((ds) =>
+				ds.map((d) => (d.id === inspectDevice.id ? { ...d, screenshotIntervalMinutes: minutes } : d)),
+			);
+			setInspectDevice((cur) => (cur ? { ...cur, screenshotIntervalMinutes: minutes } : cur));
+			notify(
+				minutes != null
+					? `Screenshot interval set to every ${formatScreenshotInterval(minutes)} for ${inspectDevice.name}.`
+					: `Screenshots disabled for ${inspectDevice.name}.`
+			);
+		} catch (err) {
+			setScreenshotInterval(prev);
+			notify(err instanceof Error ? err.message : 'Failed to update screenshot configuration.');
+		} finally {
+			setSavingScreenshotConfig(false);
 		}
 	};
 
@@ -1016,9 +1064,10 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 											<th className="px-3 py-3.5 w-[4%] text-center">#</th>
 											<th className="px-6 py-3.5 w-[18%]">Device Name</th>
 											<th className="px-6 py-3.5 w-[16%]">Username</th>
-											<th className="px-6 py-3.5 w-[16%] text-center">Installed Apps</th>
+											<th className="px-6 py-3.5 w-[15%] text-center">Installed Apps</th>
 											<th className="px-6 py-3.5 w-[15%] text-center">USB Protection</th>
-											<th className="px-6 py-3.5 w-[10%] text-center">Status</th>
+											<th className="px-6 py-3.5 w-[14%] text-center">Screenshot</th>
+											<th className="px-6 py-3.5 w-[12%] text-center">Status</th>
 										</tr>
 									) : (
 										<tr>
@@ -1033,7 +1082,7 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 								</thead>
 								<tbody className="divide-y divide-border/40 text-xs">
 									{loading ? (
-										<tr><td colSpan={isReportPage ? 7 : 6} className="py-12 text-center text-muted-foreground">Loading devices…</td></tr>
+										<tr><td colSpan={isReportPage || isControlPage ? 7 : 6} className="py-12 text-center text-muted-foreground">Loading devices…</td></tr>
 									) : paginatedDevices.length > 0 ? (
 										paginatedDevices.map((dev, index) => {
 											const sc = statusClasses(dev.status);
@@ -1086,6 +1135,12 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 															<td className="px-6 py-4 text-center">
 																<span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${dev.usbBlocking ? 'bg-primary/10 text-primary font-bold' : 'bg-emerald-500/10 text-emerald-600'}`}>
 																	{dev.usbBlocking ? 'Blocked' : 'Open'}
+																</span>
+															</td>
+															<td className="px-6 py-4 text-center">
+																<span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${dev.screenshotIntervalMinutes != null ? 'bg-violet-500/10 text-violet-700 font-bold' : 'bg-slate-100 text-muted-foreground'}`}>
+																	<Camera size={11} />
+																	{dev.screenshotIntervalMinutes != null ? formatScreenshotInterval(dev.screenshotIntervalMinutes) : 'Off'}
 																</span>
 															</td>
 															<td className="px-6 py-4 text-center">
@@ -1580,6 +1635,65 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 														</button>
 													</div>
 												)}
+											</div>
+										</div>
+									</div>
+
+									{/* Screenshot Configuration */}
+									<div className="bg-surface-container-high/40 p-5 rounded-2xl border border-outline-variant/40 space-y-4">
+										<div className="flex items-center justify-between flex-wrap gap-2">
+											<SectionTitle icon="photo_camera" text="Screenshot Configuration" />
+											<span className={`px-3 py-1 text-[11px] font-bold rounded-full flex items-center gap-1.5 ${screenshotInterval != null ? 'bg-violet-500/10 text-violet-700' : 'bg-outline-variant/50 text-on-surface-variant'}`}>
+												<Camera size={12} />
+												{screenshotInterval != null ? `EVERY ${formatScreenshotInterval(screenshotInterval).toUpperCase()}` : 'DISABLED'}
+											</span>
+										</div>
+										<div className="p-4 bg-white rounded-2xl border border-outline-variant/30 space-y-3">
+											<div className="flex items-center justify-between flex-wrap gap-3">
+												<div className="flex items-center gap-3">
+													<div className={`w-10 h-10 rounded-xl flex items-center justify-center ${screenshotInterval != null ? 'bg-violet-500/10 text-violet-600' : 'bg-surface-container-high text-on-surface-variant'}`}>
+														<Camera size={18} />
+													</div>
+													<div>
+														<span className="font-semibold text-on-surface text-[14px] block">Periodic Screen Capture</span>
+														<span className="text-[11px] text-on-surface-variant">
+															{screenshotInterval != null
+																? `Captures a medium-quality screenshot every ${formatScreenshotInterval(screenshotInterval)} (last 7 days kept). Applies on the next heartbeat.`
+																: 'Choose a capture interval below to enable medium-quality periodic screenshots (kept for 7 days).'}
+														</span>
+													</div>
+												</div>
+												{screenshotInterval != null && (
+													<button
+														type="button"
+														disabled={savingScreenshotConfig}
+														onClick={() => handleSetScreenshotInterval(null)}
+														className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 font-semibold text-[12px] cursor-pointer disabled:opacity-50 transition-colors"
+													>
+														Disable
+													</button>
+												)}
+											</div>
+											<div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+												{SCREENSHOT_INTERVALS.map((opt) => {
+													const isActive = screenshotInterval === opt.minutes;
+													return (
+														<button
+															key={opt.minutes}
+															type="button"
+															disabled={savingScreenshotConfig}
+															onClick={() => handleSetScreenshotInterval(opt.minutes)}
+															className={`py-2 px-3 rounded-xl text-[13px] font-semibold border transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5 ${
+																isActive
+																	? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+																	: 'bg-slate-50 text-on-surface border-outline-variant/40 hover:bg-violet-50 hover:border-violet-300 hover:text-violet-700'
+															}`}
+														>
+															{isActive && <Check size={13} />}
+															<span>{opt.label}</span>
+														</button>
+													);
+												})}
 											</div>
 										</div>
 									</div>
