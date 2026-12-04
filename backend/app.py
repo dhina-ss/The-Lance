@@ -2391,7 +2391,8 @@ def get_devices():
                    u."Email" AS "ActivatedByEmail",
                    u."EmployeeCode" AS "ActivatedByEmployeeCode",
                    COALESCE(d.screenshot_interval_minutes, u.screenshot_interval_minutes) AS "EffectiveScreenshotInterval",
-                   m.has_battery AS "HasBattery"
+                   m.has_battery AS "HasBattery",
+                   m.agent_version AS "AgentVersion"
             FROM devices d
             LEFT JOIN app_users u ON u."Id"::text = d."ActivatedByUserId"
             LEFT JOIN device_metrics m ON m.device_id = d."DeviceId"
@@ -2411,6 +2412,7 @@ def get_devices():
                 'manufacturer': r.get('Manufacturer'),
                 'model': r.get('Model'),
                 'hasBattery': r.get('HasBattery'),
+                'agentVersion': r.get('AgentVersion'),
                 'processor': r.get('Processor'),
                 'ramSize': r.get('RamSize'),
                 'storageSize': r.get('StorageSize'),

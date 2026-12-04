@@ -664,7 +664,7 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 			const enriched = {
 				...dev,
 				status: metrics?.status ?? dev.status,
-				agentVersion: metrics?.agentVersion ?? null,
+				agentVersion: metrics?.agentVersion ?? dev.agentVersion ?? null,
 				cpuUsage: metrics?.cpuUsagePercent != null ? `${metrics.cpuUsagePercent.toFixed(0)}%` : '—',
 				cpuPercent: metrics?.cpuUsagePercent ?? 0,
 				ramUsage:
@@ -1119,16 +1119,17 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 										<tr>
 											<th className="px-3 py-3.5 w-[5%] text-center">#</th>
 											<th className="px-6 py-3.5 w-[20%]">Device Name</th>
-											<th className="px-6 py-3.5 w-[18%]">Username</th>
+											<th className="px-6 py-3.5 w-[16%]">Username</th>
 											<th className="px-6 py-3.5 w-[15%]">IP Address</th>
 											<th className="px-6 py-3.5 w-[20%]">OS</th>
-											<th className="px-6 py-3.5 w-[5%] text-center">Condition</th>
+											<th className="px-6 py-3.5 w-[12%] text-center">Version</th>
+											<th className="px-6 py-3.5 w-[12%] text-center">Condition</th>
 										</tr>
 									)}
 								</thead>
 								<tbody className="divide-y divide-border/40 text-xs">
 									{loading ? (
-										<tr><td colSpan={isReportPage || isControlPage ? 7 : 6} className="py-12 text-center text-muted-foreground">Loading devices…</td></tr>
+										<tr><td colSpan={7} className="py-12 text-center text-muted-foreground">Loading devices…</td></tr>
 									) : paginatedDevices.length > 0 ? (
 										paginatedDevices.map((dev, index) => {
 											const sc = statusClasses(dev.status);
@@ -1207,6 +1208,11 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 															</td>
 															<td className="px-6 py-4"><span className="font-semibold text-primary block">{dev.os}</span></td>
 															<td className="px-6 py-4 text-center">
+																<span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-slate-100 text-primary">
+																	{dev.agentVersion ? `v${dev.agentVersion}` : '—'}
+																</span>
+															</td>
+															<td className="px-6 py-4 text-center">
 																{(() => {
 																	const cond = getDeviceCondition(dev);
 																	return (
@@ -1224,7 +1230,7 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 											);
 										})
 									) : (
-										<tr><td colSpan={isReportPage ? 7 : isControlPage ? 6 : 6} className="py-12 text-center text-muted-foreground text-xs">No endpoint devices match the filter criteria.</td></tr>
+										<tr><td colSpan={7} className="py-12 text-center text-muted-foreground text-xs">No endpoint devices match the filter criteria.</td></tr>
 									)}
 								</tbody>
 							</table>
@@ -1371,6 +1377,7 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 											<div className="grid grid-cols-2 gap-4 text-[13px]">
 												<Field label="OS Version" value={inspectDevice.os} />
 												<Field label="Build Number" value={inspectDevice.buildNumber || '—'} mono />
+												<Field label="Endpoint Version" value={inspectDevice.agentVersion ? `v${inspectDevice.agentVersion}` : '—'} mono />
 												<Field label="Last Boot Time" value={inspectDevice.lastBootTime} />
 												<Field label="Registration Date" value={inspectDevice.registrationDate} />
 												<Field label="Last Inventory Update" value={inspectDevice.lastInventoryUpdate} />

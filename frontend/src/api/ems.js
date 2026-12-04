@@ -77,6 +77,7 @@ export function mapDevice(d) {
     manufacturer: d.manufacturer,
     model: d.model || d.deviceName,
     hasBattery: d.hasBattery,
+    agentVersion: d.agentVersion || null,
     serialNumber: d.serialNumber,
     processor: d.processor,
     ram: d.ramSize,
