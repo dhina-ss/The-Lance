@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import ReactDOM from 'react-dom';
 import XLSX from 'xlsx-js-style';
 import DeviceLocationMap from './DeviceLocationMap';
@@ -71,6 +71,9 @@ import {
 	CheckCircle2,
 	Camera,
 	Eye,
+	Folder,
+	FolderOpen,
+	ArrowLeft,
 } from 'lucide-react';
 
 // USB-block durations offered when enabling. minutes 0 = permanent.
@@ -101,6 +104,26 @@ function formatScreenshotInterval(minutes) {
 	if (mins >= 60 && mins % 60 === 0) return `${mins / 60}hr`;
 	if (mins > 60) return `${Math.floor(mins / 60)}hr ${mins % 60}m`;
 	return `${mins}m`;
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatScreenshotFolderName(dateInput) {
+	const d = new Date(dateInput);
+	if (Number.isNaN(d.getTime())) return 'Unknown';
+	return `${SHORT_MONTHS[d.getMonth()]}_${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function screenshotDateKey(dateInput) {
+	const d = new Date(dateInput);
+	if (Number.isNaN(d.getTime())) return 'unknown';
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatScreenshotTime(dateInput) {
+	const d = new Date(dateInput);
+	if (Number.isNaN(d.getTime())) return '—';
+	return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 // Status pill colours, three-state (Online / Sleep / Offline).
@@ -397,18 +420,41 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 	// Screenshots state (last 7 days)
 	const [screenshots, setScreenshots] = useState([]);
 	const [screenshotsTotal, setScreenshotsTotal] = useState(0);
-	const [screenshotsPage, setScreenshotsPage] = useState(1);
 	const [screenshotsLoading, setScreenshotsLoading] = useState(false);
+	const [selectedScreenshotFolder, setSelectedScreenshotFolder] = useState(null);
 	const [previewScreenshot, setPreviewScreenshot] = useState(null);
 	const [loadingPreviewId, setLoadingPreviewId] = useState(null);
 
-	const loadScreenshots = async (deviceId, page = 1) => {
+	const screenshotFolders = useMemo(() => {
+		const map = new Map();
+		for (const shot of screenshots) {
+			const key = screenshotDateKey(shot.capturedAt);
+			if (!map.has(key)) {
+				map.set(key, {
+					key,
+					name: formatScreenshotFolderName(shot.capturedAt),
+					totalBytes: 0,
+					shots: [],
+				});
+			}
+			const folder = map.get(key);
+			folder.shots.push(shot);
+			folder.totalBytes += Number(shot.fileSize || 0);
+		}
+		return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
+	}, [screenshots]);
+
+	const activeScreenshotFolder = useMemo(
+		() => screenshotFolders.find((f) => f.key === selectedScreenshotFolder) || null,
+		[screenshotFolders, selectedScreenshotFolder]
+	);
+
+	const loadScreenshots = async (deviceId) => {
 		setScreenshotsLoading(true);
 		try {
-			const res = await fetchScreenshots(deviceId, page, 12);
+			const res = await fetchScreenshots(deviceId, 1, 500);
 			setScreenshots(res?.screenshots || []);
 			setScreenshotsTotal(res?.total || 0);
-			setScreenshotsPage(res?.page || page);
 		} catch {
 			setScreenshots([]);
 			setScreenshotsTotal(0);
@@ -592,9 +638,9 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 		setNewDomainInput('');
 		setScreenshots([]);
 		setScreenshotsTotal(0);
-		setScreenshotsPage(1);
+		setSelectedScreenshotFolder(null);
 		setPreviewScreenshot(null);
-		loadScreenshots(dev.id, 1);
+		loadScreenshots(dev.id);
 
 		try {
 			const [metrics, apps, appUsage, network, workTime, threats, commands, blocked, sessionEvents] = await Promise.all([
@@ -1441,13 +1487,13 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 										</div>
 									</div>
 
-									{/* Screenshots (Last 7 Days) */}
+									{/* Screenshots (Last 7 Days — Date Folders) */}
 									<div className="bg-surface-container-high/40 p-5 rounded-2xl border border-outline-variant/40 space-y-4">
 										<div className="flex items-center justify-between flex-wrap gap-2">
 											<SectionTitle icon="photo_camera" text={`Screenshots — Last 7 Days (${screenshotsTotal})`} />
 											<button
 												type="button"
-												onClick={() => loadScreenshots(inspectDevice.id, screenshotsPage)}
+												onClick={() => loadScreenshots(inspectDevice.id)}
 												disabled={screenshotsLoading}
 												className="px-3 py-1.5 rounded-xl bg-white border border-outline-variant/40 text-[12px] font-semibold text-on-surface hover:bg-surface-container-high transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
 											>
@@ -1461,14 +1507,59 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 												<Loader2 size={14} className="animate-spin" />
 												<span>Loading screenshots…</span>
 											</div>
-										) : screenshots.length === 0 ? (
+										) : screenshotFolders.length === 0 ? (
 											<p className="text-[12px] text-on-surface-variant">
-												No screenshots captured in the last 7 days. Configure the screenshot interval per user in Settings.
+												No screenshots captured in the last 7 days. Configure the screenshot interval per user in Settings or Device Control.
 											</p>
+										) : !activeScreenshotFolder ? (
+											<div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+												{screenshotFolders.map((folder) => (
+													<button
+														key={folder.key}
+														type="button"
+														onClick={() => setSelectedScreenshotFolder(folder.key)}
+														className="flex items-center gap-3 p-3.5 bg-white rounded-xl border border-outline-variant/40 hover:border-violet-400 hover:shadow-xs transition-all text-left cursor-pointer group"
+													>
+														<div className="w-10 h-10 rounded-xl bg-violet-500/10 text-violet-600 flex items-center justify-center shrink-0 group-hover:bg-violet-600 group-hover:text-white transition-colors">
+															<Folder size={20} />
+														</div>
+														<div className="min-w-0 flex-1">
+															<span className="text-[13px] font-bold text-on-surface block truncate">
+																{folder.name}
+															</span>
+															<span className="text-[11px] text-on-surface-variant block truncate">
+																{folder.shots.length} {folder.shots.length === 1 ? 'image' : 'images'}
+																{folder.totalBytes > 0 ? ` · ${formatBytes(folder.totalBytes)}` : ''}
+															</span>
+														</div>
+														<ChevronRight size={15} className="text-on-surface-variant shrink-0" />
+													</button>
+												))}
+											</div>
 										) : (
-											<>
+											<div className="space-y-3">
+												<div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-outline-variant/30">
+													<div className="flex items-center gap-2.5">
+														<button
+															type="button"
+															onClick={() => setSelectedScreenshotFolder(null)}
+															className="px-2.5 py-1.5 rounded-lg bg-white border border-outline-variant/40 hover:bg-surface-container-high text-[12px] font-semibold text-on-surface flex items-center gap-1 cursor-pointer"
+														>
+															<ArrowLeft size={13} />
+															<span>Folders</span>
+														</button>
+														<div className="flex items-center gap-1.5 text-[13px] font-bold text-on-surface">
+															<FolderOpen size={16} className="text-violet-600" />
+															<span>{activeScreenshotFolder.name}</span>
+															<span className="text-[11px] font-medium text-on-surface-variant">
+																({activeScreenshotFolder.shots.length} {activeScreenshotFolder.shots.length === 1 ? 'image' : 'images'})
+															</span>
+														</div>
+													</div>
+												</div>
+
 												<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-													{screenshots.map((shot) => (
+													{activeScreenshotFolder.shots.map((shot) => (
 														<button
 															key={shot.id}
 															type="button"
@@ -1482,7 +1573,7 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 																</div>
 																<div className="min-w-0">
 																	<span className="text-[12px] font-semibold text-on-surface block truncate">
-																		{formatDate(shot.capturedAt)}
+																		{formatScreenshotTime(shot.capturedAt)}
 																	</span>
 																	<span className="text-[11px] text-on-surface-variant block">
 																		{shot.width && shot.height ? `${shot.width}×${shot.height}` : 'Medium JPEG'}
@@ -1494,33 +1585,7 @@ export default function DevicesPage({ initialDeviceId, onClearInitialDevice, act
 														</button>
 													))}
 												</div>
-
-												{screenshotsTotal > 12 && (
-													<div className="flex items-center justify-between pt-2 border-t border-outline-variant/30 text-[12px]">
-														<span className="text-on-surface-variant">
-															Page {screenshotsPage} of {Math.ceil(screenshotsTotal / 12)}
-														</span>
-														<div className="flex items-center gap-2">
-															<button
-																type="button"
-																disabled={screenshotsPage <= 1 || screenshotsLoading}
-																onClick={() => loadScreenshots(inspectDevice.id, screenshotsPage - 1)}
-																className="px-2.5 py-1 rounded-lg bg-white border border-outline-variant/40 hover:bg-surface-container-high disabled:opacity-40 cursor-pointer"
-															>
-																<ChevronLeft size={14} />
-															</button>
-															<button
-																type="button"
-																disabled={screenshotsPage >= Math.ceil(screenshotsTotal / 12) || screenshotsLoading}
-																onClick={() => loadScreenshots(inspectDevice.id, screenshotsPage + 1)}
-																className="px-2.5 py-1 rounded-lg bg-white border border-outline-variant/40 hover:bg-surface-container-high disabled:opacity-40 cursor-pointer"
-															>
-																<ChevronRight size={14} />
-															</button>
-														</div>
-													</div>
-												)}
-											</>
+											</div>
 										)}
 									</div>
 								</>

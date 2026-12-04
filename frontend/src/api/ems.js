@@ -502,7 +502,7 @@ export async function fetchLocationHistory(startDate = null, endDate = null) {
 // ---------- screenshots ----------
 
 /** List screenshot metadata for a device (no image data). */
-export function fetchScreenshots(deviceId, page = 1, limit = 20) {
+export function fetchScreenshots(deviceId, page = 1, limit = 500) {
   return getJson(`/api/devices/${encodeURIComponent(deviceId)}/screenshots?page=${page}&limit=${limit}`);
 }
 

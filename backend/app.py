@@ -1258,6 +1258,11 @@ def _is_tenant_module_enabled(cur, module_name, default=True):
         if isinstance(modules, dict):
             return bool(modules.get(module_name, default))
         if isinstance(modules, list):
+            # Legacy tenant rows created before 'Screenshots' existed store a
+            # list of the original 7 modules; treat 'Screenshots' as default
+            # enabled unless explicitly disabled in a feature_modules dict.
+            if module_name == 'Screenshots' and module_name not in modules:
+                return default
             return module_name in modules
     except Exception:
         pass
@@ -1515,9 +1520,11 @@ def _purge_device(cur, device_id):
     user-deletion cascade. Returns the number of device rows removed."""
     if not device_id:
         return 0
+    _ensure_screenshot_tables(cur)
     for t in ('device_metrics', 'installed_applications', 'app_usage_records',
               'network_usage_records', 'work_session_records', 'device_threats',
-              'blocked_websites', 'device_commands', 'device_session_events'):
+              'blocked_websites', 'device_commands', 'device_session_events',
+              'device_screenshots'):
         cur.execute('DELETE FROM %s WHERE device_id = %%s;' % t, (device_id,))
     cur.execute('UPDATE app_users SET "DeviceId" = NULL WHERE "DeviceId" = %s;', (device_id,))
     cur.execute('DELETE FROM devices WHERE "DeviceId" = %s;', (device_id,))
@@ -3928,22 +3935,25 @@ def update_device_screenshot_config(device_id):
 def get_device_screenshots(device_id):
     """Admin: list screenshots for a device (paginated, metadata only — no image data)."""
     import psycopg2.extras
+    key = _resolve_device_key(device_id) or device_id
     try:
         page  = max(1, int(request.args.get('page', 1)))
-        limit = min(50, max(1, int(request.args.get('limit', 20))))
+        limit = min(500, max(1, int(request.args.get('limit', 200))))
         offset = (page - 1) * limit
         conn = get_db_connection()
         cur  = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         _ensure_screenshot_tables(cur)
+        _cleanup_old_screenshots(cur)
+        conn.commit()
         cur.execute("""
             SELECT id, device_id, captured_at, file_size, img_width, img_height
             FROM device_screenshots
             WHERE device_id = %s
             ORDER BY captured_at DESC
             LIMIT %s OFFSET %s;
-        """, (device_id, limit, offset))
+        """, (key, limit, offset))
         rows = cur.fetchall()
-        cur.execute("SELECT COUNT(*) FROM device_screenshots WHERE device_id = %s;", (device_id,))
+        cur.execute("SELECT COUNT(*) FROM device_screenshots WHERE device_id = %s;", (key,))
         total = cur.fetchone()['count']
         cur.close()
         conn.close()
